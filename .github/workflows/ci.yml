@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Cache Ghostty terminal engine
+        uses: actions/cache@v4
+        with:
+          path: |
+            vendor/ghostty/macos/GhosttyKit.xcframework
+            vendor/ghostty/zig-out
+          key: ghostty-${{ runner.arch }}-${{ hashFiles('GHOSTTY_COMMIT', 'scripts/bootstrap.sh', 'scripts/*.patch') }}
+      - name: Bootstrap, build app bundle, and run unit tests
+        run: |
+          set -euo pipefail
+          chmod +x scripts/bootstrap.sh scripts/bundle.sh
+          if [[ -d vendor/ghostty/macos/GhosttyKit.xcframework ]]; then
+            mkdir -p Frameworks
+            ln -sfn ../vendor/ghostty/macos/GhosttyKit.xcframework Frameworks/GhosttyKit.xcframework
+          fi
+          bash scripts/bundle.sh release
+          codesign --verify --strict build/AITerminal.app
+          swift test

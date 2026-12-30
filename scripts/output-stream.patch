@@ -1,0 +1,96 @@
+diff --git a/include/ghostty.h b/include/ghostty.h
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -518,6 +518,10 @@
+   const char* initial_input;
+   bool wait_after_command;
+   ghostty_surface_context_e context;
++  // AI Terminal: output is borrowed on the PTY reader until the callback returns.
++  void* output_userdata;
++  void (*output_cb)(void*, const uint8_t*, size_t);
++  const char* initial_output;
+ } ghostty_surface_config_s;
+
+ typedef struct {
+diff --git a/src/apprt/embedded.zig b/src/apprt/embedded.zig
+--- a/src/apprt/embedded.zig
++++ b/src/apprt/embedded.zig
+@@ -449,6 +449,10 @@
+     platform: Platform,
+     userdata: ?*anyopaque = null,
+     core_surface: CoreSurface,
++    output_userdata: ?*anyopaque = null,
++    output_cb: ?OutputCallback = null,
++    initial_output: ?[*:0]const u8 = null,
++
+     content_scale: apprt.ContentScale,
+     size: apprt.SurfaceSize,
+     cursor_pos: apprt.CursorPos,
+@@ -457,6 +461,19 @@
+     /// The current title of the surface. The embedded apprt saves this so
+     /// that getTitle works without the implementer needing to save it.
+     title: ?[:0]const u8 = null,
++
++    const OutputCallback = *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) void;
++
++    pub fn reportOutput(self: *const Surface, bytes: []const u8) void {
++        if (self.output_cb) |cb| cb(self.output_userdata, bytes.ptr, bytes.len);
++    }
++
++    pub fn restoreScreen(self: *Surface) void {
++        if (self.initial_output) |text| {
++            self.core_surface.io.processOutput(std.mem.sliceTo(text, 0));
++            self.initial_output = null;
++        }
++    }
+
+     /// Surface initialization options.
+     pub const Options = extern struct {
+@@ -499,6 +516,9 @@
+
+         /// Context for the new surface
+         context: apprt.surface.NewSurfaceContext = .window,
++        output_userdata: ?*anyopaque = null,
++        output_cb: ?OutputCallback = null,
++        initial_output: ?[*:0]const u8 = null,
+     };
+
+     pub fn init(self: *Surface, app: *App, opts: Options) !void {
+@@ -506,6 +526,9 @@
+             .app = app,
+             .platform = try .init(opts.platform_tag, opts.platform),
+             .userdata = opts.userdata,
++            .output_userdata = opts.output_userdata,
++            .output_cb = opts.output_cb,
++            .initial_output = opts.initial_output,
+             .core_surface = undefined,
+             .content_scale = .{
+                 .x = @floatCast(opts.scale_factor),
+diff --git a/src/Surface.zig b/src/Surface.zig
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -750,6 +750,10 @@
+     // to duplicate.
+     try self.resize(self.size.screen);
+
++    // AI Terminal: restore the display before starting the PTY. Do not echo
++    // the previous screen into the new shell or record it a second time.
++    if (comptime @hasDecl(apprt.runtime.Surface, "restoreScreen")) rt_surface.restoreScreen();
++
+     // Start our renderer thread
+     self.renderer_thr = try std.Thread.spawn(
+         .{},
+diff --git a/src/termio/Exec.zig b/src/termio/Exec.zig
+--- a/src/termio/Exec.zig
++++ b/src/termio/Exec.zig
+@@ -1492,6 +1492,10 @@
+
+             // The batch buffer is owned by this stage until we advance
+             // the tail below, so it is safe to read outside the lock.
++            // AI Terminal: one callback per PTY batch, outside the terminal lock.
++            if (comptime @hasDecl(apprt.runtime.Surface, "reportOutput")) {
++                io.surface_mailbox.surface.rt_surface.reportOutput(batch);
++            }
+             io.processOutput(batch);
+
+             {

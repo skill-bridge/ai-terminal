@@ -1,0 +1,7 @@
+.DS_Store
+.tools/
+vendor/
+.build/
+.swiftpm/
+build/
+Frameworks/GhosttyKit.xcframework
